@@ -2,13 +2,13 @@
 
 - **Version:** v1
 - **Audience:** merchant backend teams
-- **Last updated:** 2026-11-30
+- **Last updated:** 2026-12-23
 
 The LDB Integration API is a server-to-server API for accepting crypto payments
 and managing the commercial records around them. Your backend creates a
 checkout, sends the payer to the hosted checkout page, and receives signed
-webhooks as the payment moves from pending to paid, underpaid, overpaid, or
-under review.
+webhooks as the payment moves from pending to paid, underpaid, or under review.
+`payment.paid` always carries `data.status: "paid"`.
 
 > **Base URLs are placeholders in this draft.** Replace the Sandbox and
 > Production hosts below with the final hosts before publishing the docs site.
@@ -78,11 +78,10 @@ Rules:
 
 - The API key selects the environment. Requests do not carry an `environment`
   field and cannot switch environment.
-- Production and Sandbox data, ledgers, API keys, webhook URLs, and webhook
-  secrets are completely separate.
+- Production and Sandbox data, API keys, webhook URLs, and webhook secrets are
+  completely separate.
 - Sandbox is **not a simulator**. A sandbox payment is a real testnet transfer
-  and goes through the same deposit detection, confirmation, and ledger flow as
-  Production.
+  and goes through the same payment processing flow as Production.
 
 ## 2. Quickstart
 
@@ -566,9 +565,10 @@ Use a stable business key such as your order id. On retries, reuse the same
 
 `external_reference` on a checkout is also unique per merchant and environment.
 Reusing it with the same amount and currency returns `201` with the existing
-checkout instead of creating a second transaction, even if that checkout has
-expired. Reusing it with a different amount or currency returns `409`. To retry
-an expired checkout, send a new `external_reference` (for example
+checkout and its current state instead of creating a second transaction, even
+if that checkout has expired. An expired checkout is not payable. Reusing the
+reference with a different amount or currency returns `409`. To retry an
+expired checkout, send a new `external_reference` (for example
 `order-123-2`) and a new `Idempotency-Key`; this creates a new transaction.
 
 ### 5.6 Pagination
@@ -683,36 +683,47 @@ Rules for payment status:
   `overpaid`.
 - Partial payments can be topped up by further transfers. Each confirmed receipt
   recalculates the total. `payment.underpaid` is sent whenever a receipt leaves
-  the total short, so it can be sent more than once before `payment.paid` or
-  `payment.overpaid`.
+  the total short, so it can be sent more than once before `payment.paid`.
 - A checkout that has received any confirmed funds does not become
   `session_expired`. When the payment window ends, its attempt is closed and
-  the payment stays `underpaid` (`partial`); amounts already confirmed remain
-  credited, and any shortfall is resolved through LDB support. A transfer that
-  arrives after the window is held as `under_review` (see below). A checkout
-  with no confirmed funds becomes `expired` when the payment window ends
-  (`expires_at`) and sends `payment.expired`.
+  the payment stays `underpaid` (`partial`). Confirmed funds remain recorded on
+  the transaction and are not automatically refunded. The shortfall is handled
+  through LDB support; contact support to resolve it or request a refund. Do
+  not ask the payer to send to the expired address. A transfer that arrives
+  after the window is held as `under_review` (see below). A checkout with no
+  confirmed funds becomes `expired` when the payment window ends (`expires_at`)
+  and sends `payment.expired`.
+- Creating a new checkout does not automatically move confirmed funds from an
+  earlier underpaid transaction to the new one. Contact LDB support if a
+  previous partial payment needs to be applied or refunded.
 - Payments that arrive after the payment window, in the wrong asset, or against
-  a replaced attempt are held as `under_review` and are not credited
+  a replaced attempt are held as `under_review` and are not applied
   automatically. LDB reviews them:
   - cleared: the funds count toward the payment and the status becomes `paid`,
-    `overpaid`, or `underpaid` according to the total; `payment.paid`,
-    `payment.overpaid`, or `payment.underpaid` is sent for the resulting
+    `overpaid`, or `underpaid` according to the total; `payment.paid` (with
+    payload `status: paid`) or `payment.underpaid` is sent for the resulting
     status;
   - held: the payment stays `under_review`;
   - rejected: the payment becomes `failed` and `payment.failed` is sent.
+- LDB does not automatically convert or refund funds held for review. Contact
+  LDB support for a status update or to resolve held or rejected funds.
 - No webhook event is sent for `cancelled` payment statuses.
 - A duplicate network notification for the same transfer is ignored; a transfer
-  is credited once.
-- If the confirmed total exceeds the expected amount, the excess is recorded
-  separately and held; it is not credited as part of the payment.
+  is counted once.
+- If the confirmed total exceeds the expected amount, the excess above the
+  amount owed is handled separately by LDB, is not part of the payment, and
+  requires no merchant action. Contact LDB support if you need the excess
+  reviewed or returned.
+- `payment.paid` means the amount owed is fully covered; fulfil now. The event
+  always carries `status: paid`. There is no separate `payment.overpaid` event.
+  A further transfer after the amount owed is covered does not send another
+  fulfilment event.
 
 When to fulfil:
 
 | Webhook / status | Fulfil? |
 | --- | --- |
-| `payment.paid` | Yes |
-| `payment.overpaid` | Yes |
+| `payment.paid` | Yes — payload `status` is always `paid` |
 | `payment.underpaid` | No — wait for top-up |
 | `payment.under_review` | No — wait for LDB review |
 | `payment.failed` | No |
@@ -1016,7 +1027,7 @@ Query parameters:
 | `page` | integer | Default `1` |
 | `limit` | integer | Default `20`; max `100` |
 | `payment_status` | string | Filter by payment status |
-| `source` | string | `api`, `payment_link`, `subscription`, `widget`, `dashboard`, `import`, `reconciliation`. The last two are transactions originated internally by LDB |
+| `source` | string | `api`, `payment_link`, `subscription`, `widget`, `dashboard`. |
 | `search` | string | Max 128 |
 | `external_reference` | string | Exact match; max 128 |
 | `created_from` | ISO 8601 | Lower bound |
@@ -1032,7 +1043,7 @@ Each item contains:
 | `description` | string or null | Description |
 | `amount` | object | `{"amount": "100.00", "currency": "NGN"}` |
 | `fee_total` | string | Platform fee, fiat major units (excludes VAT) |
-| `source` | string | `api`, `payment_link`, `subscription`, `widget`, `dashboard`, `import`, or `reconciliation` (the last two are originated internally by LDB) |
+| `source` | string | `api`, `payment_link`, `subscription`, `widget`, or `dashboard` |
 | `source_label` | string or null | Label for the source |
 | `payment_status` | string | Payment status; see [Payment statuses](#91-payment-statuses) |
 | `settlement_status` | string | Settlement status; see [Settlement statuses](#94-settlement-statuses) |
@@ -1117,6 +1128,11 @@ Refunds are not automatic and are not paid out through the API. After you submit
 a refund request, LDB reviews it. If approved, LDB sends the refund outside the
 system, records the transaction hash to complete it, and updates the refund.
 The refund status changes to `completed` when the payout is recorded.
+
+You can request multiple partial refunds for the same transaction as long as
+the total does not exceed the original transaction amount. For an overpaid
+transaction, the API refund is limited to the original transaction amount;
+contact LDB support about returning any excess above that amount.
 
 Refunds are paid in the same asset and network as the original payment. The
 request takes a fiat amount and a destination address; no new exchange rate is
@@ -1473,7 +1489,9 @@ If the invoice has `expired` and its subscriber is `past_due`, calling this
 endpoint recovers the subscription: a fresh pending invoice for a new billing
 period is created (the subscriber becomes `renewal_due` and a
 `subscription.renewal_due` event is sent), and its checkout is returned with
-`201`. Paying it reactivates the subscriber.
+`201`. Paying it reactivates the subscriber. This creates a new billing period;
+it does not charge the missed period. The expired invoice remains expired.
+Contact LDB support if the missed period needs to be collected separately.
 
 Errors: `409` when the invoice is not pending (other than the `past_due`
 recovery case above); `502`/`503` when checkout creation cannot complete.
@@ -1631,8 +1649,7 @@ Each retry uses the same event `id` and payload (and the same
 
 | Event | When it is sent | Data fields |
 | --- | --- | --- |
-| `payment.paid` | Payment reaches `paid` | transaction fields |
-| `payment.overpaid` | Payment exceeds the expected amount | transaction fields |
+| `payment.paid` | Amount owed is fully covered | transaction fields |
 | `payment.underpaid` | Payment is short | transaction fields |
 | `payment.under_review` | Wrong asset or late payment is held for review | transaction fields |
 | `payment.expired` | Session expires before payment | transaction fields |
@@ -1660,8 +1677,8 @@ All events use the same outer shape:
 
 ### 8.6 Payment events
 
-Applies to `payment.paid`, `payment.overpaid`, `payment.underpaid`,
-`payment.under_review`, `payment.expired`, and `payment.failed`.
+Applies to `payment.paid`, `payment.underpaid`, `payment.under_review`,
+`payment.expired`, and `payment.failed`.
 
 Data fields:
 
@@ -1715,8 +1732,8 @@ Example `payment.paid`:
 ```
 
 The same shape is used for the other payment statuses; only `type` and
-`data.status` change. Events are sent for `paid`, `overpaid`, `underpaid`,
-`under_review`, `expired`, and `failed`; no events are sent for `cancelled`.
+`data.status` change. `data.status` is `paid`, `underpaid`, `under_review`,
+`expired`, or `failed`. No events are sent for `cancelled`.
 
 `payment.under_review` currently carries the standard transaction fields above.
 `asset` is the checkout's expected asset and network, not the observed asset
@@ -1877,7 +1894,7 @@ transaction; match it with `data.transaction_id` in payment webhooks.
 | `pending` | Waiting for payment |
 | `underpaid` | Confirmed funds are below the expected amount |
 | `paid` | Confirmed funds equal the expected amount |
-| `overpaid` | Confirmed funds exceed the expected amount |
+| `overpaid` | Confirmed funds exceed the expected amount; `payment.paid` still reports `status: paid` |
 | `under_review` | Funds are held for manual review |
 | `expired` | Payment window expired |
 | `failed` | Terminal failure |
@@ -1985,6 +2002,12 @@ subscriber is `past_due`. To recover a `past_due` subscriber, call
 - Deprecations are announced in the changelog below and by your LDB integration
   contact.
 - Changelog:
+  - **2026-12-23:** `payment.paid` payload `data.status` is now always `paid`,
+    including when confirmed funds exceed the expected amount.
+  - **2026-12-22:** `payment.paid` is the single fulfilment event for both
+    `paid` and `overpaid` transactions; `payment.overpaid` is no longer sent.
+    Clarified post-expiry underpayments, held/rejected payments, duplicate
+    references, subscription recovery and refund limits.
   - **2026-11-30 — v1:** initial release.
 
 ### Pre-publish checklist
